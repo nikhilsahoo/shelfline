@@ -417,6 +417,23 @@ python -m pytest -v
 python -m shelfline --help
 ```
 
+CI also resolves the runtime, `dev`, and `images` dependencies on Python 3.12
+and audits that snapshot weekly and on changes. To repeat on Linux:
+
+```shell
+python -m pip install uv==0.9.13 pip-audit==2.7.3
+audit_file="$(mktemp)"
+uv pip compile pyproject.toml --extra dev --extra images --python-version 3.12 -o "$audit_file"
+pip-audit --disable-pip --no-deps --progress-spinner off -r "$audit_file"
+rm "$audit_file"
+```
+
+Dependency versions are not locked; the audit records the versions resolved at
+the time of each run and reports known advisories, not proof of exploitability.
+Review failures and update affected dependencies promptly. The existing publish
+workflows still use mutable action tags; pinning them requires a separate
+release-process change.
+
 Manual smoke checklist for an interactive terminal and test OPDS catalog:
 
 - First-run setup accepts an existing library/download directory.
