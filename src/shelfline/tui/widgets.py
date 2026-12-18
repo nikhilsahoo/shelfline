@@ -1008,6 +1008,9 @@ def _pillow_supports_flattened_data() -> bool:
     return hasattr(PILImage.Image, "get_flattened_data")
 
 
+MAX_COVER_PIXELS = 40_000_000
+
+
 def _renderer_requires_flattened_data(renderer: str, widget_class: type[object]) -> bool:
     if renderer in {"halfcell", "unicode"}:
         return True
@@ -1157,8 +1160,12 @@ class CoverDisplay(Static):
             return None
 
         try:
+            from PIL import Image
             from textual_image import widget as image_widgets
 
+            with Image.open(self.image_path) as image:
+                if image.width * image.height > MAX_COVER_PIXELS:
+                    return None
             widget_class = {
                 "auto": image_widgets.Image,
                 "tgp": image_widgets.TGPImage,

@@ -7,6 +7,7 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
 from ebooklib import ITEM_COVER, ITEM_IMAGE, epub
 
+from shelfline.epub_limits import validate_epub_archive
 from shelfline.network import NetworkPolicy, NetworkPolicyError
 
 
@@ -106,6 +107,7 @@ class CoverCache:
 
 def extract_epub_cover(epub_path: Path, library_path: Path) -> Path | None:
     try:
+        validate_epub_archive(epub_path)
         book = epub.read_epub(str(epub_path))
     except Exception:
         return None

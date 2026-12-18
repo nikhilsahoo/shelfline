@@ -103,6 +103,12 @@ useful fallbacks but are not pixel-perfect. The default `auto` lets
 
 Development and test dependencies are available through the `dev` extra.
 
+For resource protection, OPDS feeds are limited to 10 MiB, cached covers to
+5 MiB, displayed covers to 40 million pixels, and downloads to 2 GiB. EPUB previews and embedded covers reject
+archives with more than 10,000 entries, an entry over 128 MiB, or more than
+512 MiB of expanded data. Download completion requires a filesystem supporting
+hard links so an existing file cannot be overwritten by a concurrent download.
+
 ## Installation
 
 The recommended install path is `pipx`, which keeps Shelfline isolated from

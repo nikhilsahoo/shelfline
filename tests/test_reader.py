@@ -1,4 +1,5 @@
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from ebooklib import epub
@@ -69,6 +70,39 @@ def test_extract_epub_preview_reads_spine_text_with_outline(tmp_path: Path) -> N
     assert preview.sections[0].heading == "Chapter One"
     assert "Hello terminal reader." in preview.sections[0].text
     assert preview.outline == (EpubOutlineItem(title="Chapter One", section_index=0),)
+
+
+def test_epub_expanded_size_limit_applies_to_reader_and_cover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from shelfline.covers import extract_epub_cover
+
+    path = tmp_path / "large.epub"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("chapter.xhtml", b"0123456789")
+    monkeypatch.setattr("shelfline.epub_limits.MAX_EPUB_ENTRY_BYTES", 5)
+    with pytest.raises(ReaderError, match="size limit"):
+        extract_epub_preview(path)
+    assert extract_epub_cover(path, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    ("limit", "value", "message"),
+    [
+        ("MAX_EPUB_ENTRIES", 1, "too many"),
+        ("MAX_EPUB_TOTAL_BYTES", 5, "expanded size"),
+    ],
+)
+def test_epub_archive_entry_count_and_total_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int, message: str
+) -> None:
+    path = tmp_path / "large.epub"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("a", b"123")
+        archive.writestr("b", b"456")
+    monkeypatch.setattr(f"shelfline.epub_limits.{limit}", value)
+    with pytest.raises(ReaderError, match=message):
+        extract_epub_preview(path)
 
 
 def test_reader_cleanup_removes_leftover_break_tags_and_entities(tmp_path: Path) -> None:

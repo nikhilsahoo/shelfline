@@ -9,6 +9,8 @@ from typing import Any
 
 from ebooklib import ITEM_DOCUMENT, epub
 
+from shelfline.epub_limits import validate_epub_archive
+
 
 @dataclass(frozen=True)
 class EpubSection:
@@ -179,6 +181,7 @@ class _HtmlTextExtractor(HTMLParser):
 def extract_epub_preview(path: Path) -> EpubPreview:
     epub_path = Path(path)
     try:
+        validate_epub_archive(epub_path)
         book = epub.read_epub(str(epub_path))
     except Exception as exc:
         raise ReaderError(f"Could not read EPUB preview from {epub_path}: {exc}") from exc
