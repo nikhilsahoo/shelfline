@@ -291,6 +291,8 @@ Common keys:
 - `enter`: open selected item.
 - `b`: go back from screens that support back navigation.
 - `d`: download the selected acquisition from an entry screen.
+- `v`: request permission to load the selected catalog entry's external cover.
+- `u`: revoke saved external-origin permissions for the selected catalog.
 - `m`: mark a library book read/unread, or add/remove a reader bookmark.
 - `x`: delete a library book.
 - `r`: refresh the library.
@@ -308,6 +310,20 @@ unavailable, Shelfline shows a text fallback designed for terminals. Set
 `preferences.covers.renderer` to `tgp` or `sixel` for high-fidelity output on
 compatible terminals, or set `preferences.covers.display` to `off` to disable
 cover display entirely.
+
+### Network trust
+
+The configured catalog origin (scheme, host and port) is trusted. Connections
+to other origins require approval separately for navigation, downloads and
+covers, including redirects. External covers are not loaded automatically until
+approved: select the entry and press `v`. Approvals are saved in the library
+database; select a catalog and press `u` to revoke its saved permissions.
+Shelfline warns before sending Basic Auth credentials over HTTP. Local HTTP
+catalogs and configured proxies remain supported.
+
+Origin approval is not IP filtering: DNS changes or a proxy resolving names can
+change the destination reached at a trusted origin. Only approve origins you
+trust, and use network isolation where stronger protection is needed.
 
 ### Library
 

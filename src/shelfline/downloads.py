@@ -6,6 +6,8 @@ from pathlib import Path, PurePath
 
 import httpx
 
+from shelfline.network import NetworkPolicy
+
 
 class DownloadError(RuntimeError):
     """Raised when a download cannot be completed."""
@@ -55,6 +57,7 @@ class DownloadService:
         filename: str,
         auth: httpx.AuthTypes | None = None,
         on_progress: ProgressCallback | None = None,
+        policy: NetworkPolicy | None = None,
     ) -> Path:
         if self._active:
             raise DownloadError("A download is already active")
@@ -62,6 +65,7 @@ class DownloadService:
         self._active = True
         final_path = destination_dir / filename
         partial_path = partial_download_path(destination_dir, filename)
+        partial_created = False
 
         try:
             destination_dir.mkdir(parents=True, exist_ok=True)
@@ -69,7 +73,12 @@ class DownloadService:
                 raise DownloadError(f"Download destination already exists: {final_path}")
 
             try:
-                async with self._client.stream("GET", url, auth=auth) as response:
+                request = (
+                    policy.stream(self._client, url, auth)
+                    if policy is not None
+                    else self._client.stream("GET", url, auth=auth)
+                )
+                async with request as response:
                     if 300 <= response.status_code < 400:
                         raise DownloadError(f"HTTP {response.status_code}")
                     if response.status_code >= 400:
@@ -77,7 +86,8 @@ class DownloadService:
 
                     total_bytes = _content_length(response)
                     bytes_received = 0
-                    with partial_path.open("wb") as partial_file:
+                    with partial_path.open("xb") as partial_file:
+                        partial_created = True
                         async for chunk in response.aiter_bytes():
                             if not chunk:
                                 continue
@@ -96,7 +106,7 @@ class DownloadService:
             except httpx.HTTPError as exc:
                 raise DownloadError(str(exc)) from exc
         except BaseException:
-            if partial_path.exists():
+            if partial_created and partial_path.exists():
                 partial_path.unlink()
             raise
         finally:

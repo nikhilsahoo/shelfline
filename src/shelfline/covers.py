@@ -7,6 +7,8 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
 from ebooklib import ITEM_COVER, ITEM_IMAGE, epub
 
+from shelfline.network import NetworkPolicy, NetworkPolicyError
+
 
 class CoverError(RuntimeError):
     """Raised when a remote cover cannot be cached."""
@@ -46,13 +48,21 @@ class CoverCache:
         source_url: str,
         *,
         auth: tuple[str, str] | None = None,
+        policy: NetworkPolicy | None = None,
     ) -> Path:
         try:
-            async with self.http_client.stream("GET", source_url, auth=auth) as response:
+            request = (
+                policy.stream(self.http_client, source_url, auth)
+                if policy is not None
+                else self.http_client.stream("GET", source_url, auth=auth)
+            )
+            async with request as response:
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
                 self._validate_response_headers(source_url, response.headers, content_type)
                 content = await self._read_cover_content(source_url, response)
+        except NetworkPolicyError:
+            raise
         except Exception as exc:
             if isinstance(exc, CoverError):
                 raise

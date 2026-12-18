@@ -16,6 +16,7 @@ from shelfline.covers import CoverCache, CoverError, extract_epub_cover
 from shelfline.credentials import CredentialStore
 from shelfline.downloads import DownloadError, DownloadProgress, DownloadService
 from shelfline.library import BookRecord, LibraryRepository
+from shelfline.network import NetworkPolicy, NetworkPolicyError
 
 
 StatusCallback = Callable[[str], None]
@@ -73,6 +74,7 @@ class CatalogWorkflow:
         body = await self._catalog_client.fetch_feed(
             _catalog_for_url(catalog, target_url, self._credentials),
             target_url,
+            policy=NetworkPolicy(self.library, catalog.url, "navigation"),
         )
         feed = parse_opds_feed(body, source_url=_opds_parse_base_url(target_url))
         feed = replace(feed, source_url=target_url)
@@ -124,6 +126,7 @@ class CatalogWorkflow:
             filename=_safe_acquisition_filename(entry.title, selected_link),
             auth=_auth_tuple(catalog, self._credentials) if _same_origin(catalog.url, href) else None,
             on_progress=on_progress,
+            policy=NetworkPolicy(self.library, catalog.url, "download"),
         )
         self.library.add_book(
             BookRecord(
@@ -171,6 +174,7 @@ class CatalogWorkflow:
             auth=_auth_tuple(catalog, self._credentials)
             if _same_origin(catalog.url, remote_url)
             else None,
+            policy=NetworkPolicy(self.library, catalog.url, "cover"),
         )
 
     async def cache_book_remote_cover(self, book: BookRecord) -> BookRecord:
@@ -184,14 +188,18 @@ class CatalogWorkflow:
             return replace(book, cover_image_path=None, cover_cache_status="missing")
 
         catalog = _catalog_by_name(self.config, book.source_catalog)
+        if catalog is None:
+            self.library.update_cover_cache(book.local_file_path, None, "skipped")
+            return replace(book, cover_image_path=None, cover_cache_status="skipped")
         try:
             cover_path = await self._cover_cache.fetch(
                 remote_url,
                 auth=_auth_tuple(catalog, self._credentials)
                 if catalog is not None and _same_origin(catalog.url, remote_url)
                 else None,
+                policy=NetworkPolicy(self.library, catalog.url, "cover"),
             )
-        except (CoverError, OSError):
+        except (CoverError, OSError, NetworkPolicyError):
             self.library.update_cover_cache(book.local_file_path, None, "failed")
             return replace(book, cover_image_path=None, cover_cache_status="failed")
 
@@ -218,10 +226,11 @@ class CatalogWorkflow:
                         auth=_auth_tuple(catalog, self._credentials)
                         if _same_origin(catalog.url, remote_url)
                         else None,
+                        policy=NetworkPolicy(self.library, catalog.url, "cover"),
                     ),
                     "cached",
                 )
-            except (CoverError, OSError):
+            except (CoverError, OSError, NetworkPolicyError):
                 remote_failed = True
 
         if selected_link.media_type == "application/epub+zip":
