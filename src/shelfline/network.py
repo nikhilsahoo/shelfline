@@ -38,8 +38,8 @@ def origin(url: str) -> str:
         if port is not None and port != (443 if scheme == "https" else 80):
             host = f"{host}:{port}"
         return f"{scheme}://{host}"
-    except (ValueError, UnicodeError) as exc:
-        raise NetworkPolicyError("Invalid HTTP URL") from exc
+    except (ValueError, UnicodeError):
+        raise NetworkPolicyError("Invalid HTTP URL") from None
 
 
 class NetworkPolicy:

@@ -83,6 +83,23 @@ async def test_download_removes_partial_file_on_failure(
 
 
 @pytest.mark.asyncio
+async def test_download_network_error_does_not_expose_query_in_traceback(tmp_path: Path) -> None:
+    import traceback
+
+    url = "https://example.test/book.epub?token=secret"
+
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"failed {request.url}", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail)) as client:
+        with pytest.raises(DownloadError) as error:
+            await DownloadService(client).download(
+                url=url, destination_dir=tmp_path, filename="book.epub"
+            )
+    assert "secret" not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.asyncio
 async def test_download_removes_partial_file_on_cancellation(
     tmp_path: Path, httpx_mock: HTTPXMock
 ) -> None:

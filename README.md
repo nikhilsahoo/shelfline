@@ -249,6 +249,11 @@ Passwords can be resolved from the OS keyring when the catalog config uses a
 for editable config files, headless environments, and portable setups where
 keyring access is unavailable.
 
+JSON passwords and URL query parameters remain plaintext on disk. Config updates
+use a temporary file and atomic replacement; on POSIX the file is restricted to
+the current user (mode `0600`). Windows access depends on directory ACLs.
+Protect backups and the config directory accordingly.
+
 Use `password_ref` to point at a keyring service/reference:
 
 ```json

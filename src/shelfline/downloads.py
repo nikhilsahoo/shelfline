@@ -104,7 +104,7 @@ class DownloadService:
                     safe_replace(partial_path, final_path)
                     return final_path
             except httpx.HTTPError as exc:
-                raise DownloadError(str(exc)) from exc
+                raise DownloadError(f"Network error: {type(exc).__name__}") from None
         except BaseException:
             if partial_created and partial_path.exists():
                 partial_path.unlink()

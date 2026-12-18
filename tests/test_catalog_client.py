@@ -1,4 +1,5 @@
 import base64
+import traceback
 
 import httpx
 import pytest
@@ -56,3 +57,13 @@ async def test_fetch_feed_redacts_password_on_error(httpx_mock: HTTPXMock) -> No
 
     assert "secret" not in str(exc.value)
     assert "Authentication failed for catalog Private" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_fetch_feed_does_not_expose_query_in_traceback(httpx_mock: HTTPXMock) -> None:
+    url = "https://example.test/private?token=secret"
+    httpx_mock.add_response(url=url, status_code=500)
+    async with httpx.AsyncClient() as http_client:
+        with pytest.raises(CatalogFetchError) as error:
+            await CatalogClient(http_client).fetch_feed(CatalogConfig("Private", url))
+    assert "secret" not in "".join(traceback.format_exception(error.value))

@@ -67,7 +67,7 @@ class CoverCache:
             if isinstance(exc, CoverError):
                 raise
             safe_url = _redact_url_credentials(source_url)
-            raise CoverError(f"Could not fetch cover from {safe_url}") from exc
+            raise CoverError(f"Could not fetch cover from {safe_url}") from None
 
         path = cached_cover_path(self.library_path, source_url, content_type)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -167,21 +167,10 @@ def _redact_url_credentials(source_url: str) -> str:
     try:
         parsed = urlsplit(source_url)
     except ValueError:
-        return _redact_unparsed_url(source_url)
+        return "<invalid URL>"
 
     netloc = _redact_netloc_credentials(parsed.netloc)
-    return urlunsplit(parsed._replace(netloc=netloc))
-
-
-def _redact_unparsed_url(source_url: str) -> str:
-    scheme_separator = "://"
-    if scheme_separator not in source_url:
-        return source_url
-
-    scheme, rest = source_url.split(scheme_separator, 1)
-    netloc, separator, path = rest.partition("/")
-    safe_netloc = _redact_netloc_credentials(netloc)
-    return f"{scheme}{scheme_separator}{safe_netloc}{separator}{path}"
+    return urlunsplit(parsed._replace(netloc=netloc, query="", fragment=""))
 
 
 def _redact_netloc_credentials(netloc: str) -> str:

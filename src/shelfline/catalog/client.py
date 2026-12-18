@@ -28,10 +28,10 @@ class CatalogClient:
                     await response.aread()
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {401, 403}:
-                raise CatalogFetchError(f"Authentication failed for catalog {catalog.name}") from exc
-            raise CatalogFetchError(f"Failed to fetch catalog {catalog.name}: HTTP {exc.response.status_code}") from exc
+                raise CatalogFetchError(f"Authentication failed for catalog {catalog.name}") from None
+            raise CatalogFetchError(f"Failed to fetch catalog {catalog.name}: HTTP {exc.response.status_code}") from None
         except httpx.HTTPError as exc:
-            raise CatalogFetchError(f"Failed to fetch catalog {catalog.name}: {exc.__class__.__name__}") from exc
+            raise CatalogFetchError(f"Failed to fetch catalog {catalog.name}: {exc.__class__.__name__}") from None
         return response.text
 
     async def aclose(self) -> None:
