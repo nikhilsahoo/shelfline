@@ -66,6 +66,49 @@ async def test_download_rejects_duplicate_final_file(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("filename", ["../book.epub", r"..\book.epub", "C:book", ".", ""])
+async def test_download_rejects_path_components(tmp_path: Path, filename: str) -> None:
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(DownloadError, match="filename"):
+            await DownloadService(client).download(
+                url="https://example.test/book", destination_dir=tmp_path, filename=filename
+            )
+
+
+@pytest.mark.asyncio
+async def test_download_does_not_replace_file_created_during_transfer(
+    tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        (tmp_path / "book.epub").write_bytes(b"existing")
+        return httpx.Response(200, content=b"new")
+
+    httpx_mock.add_callback(handler)
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(DownloadError, match="already exists"):
+            await DownloadService(client).download(
+                url="https://example.test/book", destination_dir=tmp_path, filename="book.epub"
+            )
+    assert (tmp_path / "book.epub").read_bytes() == b"existing"
+    assert not (tmp_path / "book.epub.part").exists()
+
+
+@pytest.mark.asyncio
+async def test_download_limits_stream_without_content_length(
+    tmp_path: Path, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("shelfline.downloads.MAX_DOWNLOAD_BYTES", 3)
+    httpx_mock.add_response(stream=httpx.ByteStream(b"large"))
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(DownloadError, match="size limit"):
+            await DownloadService(client).download(
+                url="https://example.test/book", destination_dir=tmp_path, filename="book.epub"
+            )
+    assert not (tmp_path / "book.epub.part").exists()
+    assert not (tmp_path / "book.epub").exists()
+
+
+@pytest.mark.asyncio
 async def test_download_removes_partial_file_on_failure(
     tmp_path: Path, httpx_mock: HTTPXMock
 ) -> None:
@@ -80,6 +123,23 @@ async def test_download_removes_partial_file_on_failure(
         )
 
     assert not (tmp_path / "book.epub.part").exists()
+
+
+@pytest.mark.asyncio
+async def test_download_network_error_does_not_expose_query_in_traceback(tmp_path: Path) -> None:
+    import traceback
+
+    url = "https://example.test/book.epub?token=secret"
+
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"failed {request.url}", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail)) as client:
+        with pytest.raises(DownloadError) as error:
+            await DownloadService(client).download(
+                url=url, destination_dir=tmp_path, filename="book.epub"
+            )
+    assert "secret" not in "".join(traceback.format_exception(error.value))
 
 
 @pytest.mark.asyncio

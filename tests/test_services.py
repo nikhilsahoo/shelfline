@@ -325,7 +325,6 @@ async def test_workflow_invalid_bracket_cover_url_does_not_fail_download(
         url="https://example.test/opds/books/invalid-bracket-cover.epub",
         content=b"not an epub",
     )
-    httpx_mock.add_response(url="https://%5Bbad/cover.jpg", status_code=404)
     catalog = CatalogConfig(name="Public", url="https://example.test/opds")
     workflow = CatalogWorkflow(
         AppConfig(library_path=tmp_path / "books", catalogs=[catalog], preferences={}),
@@ -646,6 +645,7 @@ async def test_workflow_fetch_omits_auth_for_cross_origin_override(
         tmp_path / "state.db",
         httpx.AsyncClient(),
     )
+    workflow.library.trust_origin("https://example.test", "https://other.test", "navigation")
 
     feed = await workflow.fetch_catalog(catalog, url="https://other.test/opds")
 
@@ -713,6 +713,7 @@ async def test_workflow_download_omits_auth_for_cross_origin_acquisition(
         tmp_path / "state.db",
         httpx.AsyncClient(),
     )
+    workflow.library.trust_origin("https://example.test", "https://cdn.test", "download")
 
     feed = await workflow.fetch_catalog(catalog)
     downloaded = await workflow.download_best_epub(catalog, feed.entries[0])

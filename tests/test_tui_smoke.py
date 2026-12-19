@@ -296,8 +296,9 @@ def test_cover_display_uses_configured_textual_image_renderer(
     renderer: str,
     expected_class: str,
 ) -> None:
-    image_path = tmp_path / "cover.jpg"
-    image_path.write_bytes(b"fake image")
+    pillow = pytest.importorskip("PIL.Image")
+    image_path = tmp_path / "cover.png"
+    pillow.new("RGB", (1, 1)).save(image_path)
     calls: list[tuple[str, str]] = []
 
     class FakeImage:
@@ -312,6 +313,9 @@ def test_cover_display_uses_configured_textual_image_renderer(
     fake_module = types.ModuleType("textual_image.widget")
     for class_name in ["Image", "TGPImage", "SixelImage", "HalfcellImage", "UnicodeImage"]:
         setattr(fake_module, class_name, type(class_name, (FakeImage,), {}))
+    fake_package = types.ModuleType("textual_image")
+    fake_package.widget = fake_module
+    monkeypatch.setitem(sys.modules, "textual_image", fake_package)
     monkeypatch.setitem(sys.modules, "textual_image.widget", fake_module)
 
     display = CoverDisplay(
@@ -327,6 +331,36 @@ def test_cover_display_uses_configured_textual_image_renderer(
 
     assert widget is not None
     assert calls == [(expected_class, str(image_path))]
+
+
+def test_cover_display_rejects_excessive_pixel_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pillow = pytest.importorskip("PIL.Image")
+    image_path = tmp_path / "cover.png"
+    pillow.new("RGB", (2, 2)).save(image_path)
+    monkeypatch.setattr("shelfline.tui.widgets.MAX_COVER_PIXELS", 3)
+    calls: list[str] = []
+    image_widgets = types.ModuleType("textual_image.widget")
+
+    class FakeImage:
+        def __init__(self, path: str) -> None:
+            calls.append(path)
+
+    for name in ("Image", "TGPImage", "SixelImage", "HalfcellImage", "UnicodeImage"):
+        setattr(image_widgets, name, FakeImage)
+    package = types.ModuleType("textual_image")
+    package.widget = image_widgets
+    monkeypatch.setitem(sys.modules, "textual_image", package)
+    monkeypatch.setitem(sys.modules, "textual_image.widget", image_widgets)
+    display = CoverDisplay(
+        title="Cover", image_path=image_path, terminal_graphics=True, display_mode="auto"
+    )
+    assert display._image_widget() is None
+    assert not calls
+    monkeypatch.setattr("shelfline.tui.widgets.MAX_COVER_PIXELS", 4)
+    assert display._image_widget() is not None
+    assert calls == [str(image_path)]
 
 
 @pytest.mark.parametrize("renderer", ["halfcell", "unicode"])

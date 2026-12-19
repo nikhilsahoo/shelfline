@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import os
 from pathlib import Path, PurePath
 
 import httpx
+
+from shelfline.network import NetworkPolicy
 
 
 class DownloadError(RuntimeError):
@@ -24,6 +27,7 @@ class DownloadProgress:
 
 
 ProgressCallback = Callable[[DownloadProgress], None]
+MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def partial_download_path(destination_dir: Path | PurePath, filename: str) -> Path | PurePath:
@@ -31,7 +35,8 @@ def partial_download_path(destination_dir: Path | PurePath, filename: str) -> Pa
 
 
 def safe_replace(partial_path: Path, final_path: Path) -> None:
-    partial_path.replace(final_path)
+    os.link(partial_path, final_path)
+    partial_path.unlink()
 
 
 def _content_length(response: httpx.Response) -> int | None:
@@ -55,13 +60,17 @@ class DownloadService:
         filename: str,
         auth: httpx.AuthTypes | None = None,
         on_progress: ProgressCallback | None = None,
+        policy: NetworkPolicy | None = None,
     ) -> Path:
         if self._active:
             raise DownloadError("A download is already active")
+        if not filename or filename in {".", ".."} or any(c in filename for c in "/\\:"):
+            raise DownloadError("Invalid download filename")
 
         self._active = True
         final_path = destination_dir / filename
         partial_path = partial_download_path(destination_dir, filename)
+        partial_created = False
 
         try:
             destination_dir.mkdir(parents=True, exist_ok=True)
@@ -69,18 +78,28 @@ class DownloadService:
                 raise DownloadError(f"Download destination already exists: {final_path}")
 
             try:
-                async with self._client.stream("GET", url, auth=auth) as response:
+                request = (
+                    policy.stream(self._client, url, auth)
+                    if policy is not None
+                    else self._client.stream("GET", url, auth=auth)
+                )
+                async with request as response:
                     if 300 <= response.status_code < 400:
                         raise DownloadError(f"HTTP {response.status_code}")
                     if response.status_code >= 400:
                         raise DownloadError(f"HTTP {response.status_code}")
 
                     total_bytes = _content_length(response)
+                    if total_bytes is not None and total_bytes > MAX_DOWNLOAD_BYTES:
+                        raise DownloadError("Download exceeds the size limit")
                     bytes_received = 0
-                    with partial_path.open("wb") as partial_file:
+                    with partial_path.open("xb") as partial_file:
+                        partial_created = True
                         async for chunk in response.aiter_bytes():
                             if not chunk:
                                 continue
+                            if bytes_received + len(chunk) > MAX_DOWNLOAD_BYTES:
+                                raise DownloadError("Download exceeds the size limit")
                             partial_file.write(chunk)
                             bytes_received += len(chunk)
                             if on_progress is not None:
@@ -91,12 +110,15 @@ class DownloadService:
                                     )
                                 )
 
-                    safe_replace(partial_path, final_path)
+                    try:
+                        safe_replace(partial_path, final_path)
+                    except FileExistsError:
+                        raise DownloadError(f"Download destination already exists: {final_path}") from None
                     return final_path
             except httpx.HTTPError as exc:
-                raise DownloadError(str(exc)) from exc
+                raise DownloadError(f"Network error: {type(exc).__name__}") from None
         except BaseException:
-            if partial_path.exists():
+            if partial_created and partial_path.exists():
                 partial_path.unlink()
             raise
         finally:

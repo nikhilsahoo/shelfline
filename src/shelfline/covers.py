@@ -7,6 +7,9 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
 from ebooklib import ITEM_COVER, ITEM_IMAGE, epub
 
+from shelfline.epub_limits import validate_epub_archive
+from shelfline.network import NetworkPolicy, NetworkPolicyError
+
 
 class CoverError(RuntimeError):
     """Raised when a remote cover cannot be cached."""
@@ -46,18 +49,26 @@ class CoverCache:
         source_url: str,
         *,
         auth: tuple[str, str] | None = None,
+        policy: NetworkPolicy | None = None,
     ) -> Path:
         try:
-            async with self.http_client.stream("GET", source_url, auth=auth) as response:
+            request = (
+                policy.stream(self.http_client, source_url, auth)
+                if policy is not None
+                else self.http_client.stream("GET", source_url, auth=auth)
+            )
+            async with request as response:
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
                 self._validate_response_headers(source_url, response.headers, content_type)
                 content = await self._read_cover_content(source_url, response)
+        except NetworkPolicyError:
+            raise
         except Exception as exc:
             if isinstance(exc, CoverError):
                 raise
             safe_url = _redact_url_credentials(source_url)
-            raise CoverError(f"Could not fetch cover from {safe_url}") from exc
+            raise CoverError(f"Could not fetch cover from {safe_url}") from None
 
         path = cached_cover_path(self.library_path, source_url, content_type)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,6 +107,7 @@ class CoverCache:
 
 def extract_epub_cover(epub_path: Path, library_path: Path) -> Path | None:
     try:
+        validate_epub_archive(epub_path)
         book = epub.read_epub(str(epub_path))
     except Exception:
         return None
@@ -157,21 +169,10 @@ def _redact_url_credentials(source_url: str) -> str:
     try:
         parsed = urlsplit(source_url)
     except ValueError:
-        return _redact_unparsed_url(source_url)
+        return "<invalid URL>"
 
     netloc = _redact_netloc_credentials(parsed.netloc)
-    return urlunsplit(parsed._replace(netloc=netloc))
-
-
-def _redact_unparsed_url(source_url: str) -> str:
-    scheme_separator = "://"
-    if scheme_separator not in source_url:
-        return source_url
-
-    scheme, rest = source_url.split(scheme_separator, 1)
-    netloc, separator, path = rest.partition("/")
-    safe_netloc = _redact_netloc_credentials(netloc)
-    return f"{scheme}{scheme_separator}{safe_netloc}{separator}{path}"
+    return urlunsplit(parsed._replace(netloc=netloc, query="", fragment=""))
 
 
 def _redact_netloc_credentials(netloc: str) -> str:

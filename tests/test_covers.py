@@ -117,6 +117,20 @@ async def test_cover_cache_redacts_credentials_in_failure_message(
 
 
 @pytest.mark.asyncio
+async def test_cover_error_redacts_query_and_traceback(
+    tmp_path: Path, httpx_mock: HTTPXMock
+) -> None:
+    import traceback
+
+    url = "https://example.test/missing.jpg?token=secret"
+    httpx_mock.add_response(url=url, status_code=404)
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(CoverError) as error:
+            await CoverCache(tmp_path, client).fetch(url)
+    assert "secret" not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.asyncio
 async def test_cover_cache_rejects_oversized_cover_without_writing(
     tmp_path: Path,
     httpx_mock: HTTPXMock,

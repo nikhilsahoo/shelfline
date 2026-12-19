@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import urlparse
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Header, Input, Static
 
 from shelfline.catalog.models import AcquisitionLink, CatalogEntry, CatalogFeed
 from shelfline.config import AppConfig, AppPreferences, CatalogConfig, ReaderPreferences
 from shelfline.downloads import DownloadProgress
 from shelfline.library import BookRecord, LibraryRepository, LibrarySearch
+from shelfline.network import NetworkApprovalRequired, NetworkPolicyError, origin
 from shelfline.reader import EpubPreview, ReaderError, extract_epub_preview
 from shelfline.services import CatalogWorkflow
 from shelfline.tui.layout import AppShell, KeyHintFooter, replace_region
@@ -30,6 +34,77 @@ from shelfline.tui.widgets import (
     DownloadProgressDisplay,
     StatusLine,
 )
+
+T = TypeVar("T")
+
+
+class NetworkConfirmation(ModalScreen[bool]):
+    BINDINGS = [("y", "approve", "Approve"), ("n", "deny", "Deny"), ("escape", "deny", "Deny")]
+    DEFAULT_CSS = """
+    NetworkConfirmation {
+        align: center middle;
+        background: $background 70%;
+    }
+    NetworkConfirmation #network-confirmation {
+        width: 80%;
+        height: auto;
+        padding: 1 2;
+        background: $surface;
+        border: solid $primary;
+    }
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Container(id="network-confirmation"):
+            yield Static(self.message, markup=False)
+            yield Button("Approve", id="network-approve")
+            yield Button("Deny", id="network-deny")
+
+    def action_approve(self) -> None:
+        self.dismiss(True)
+
+    def action_deny(self) -> None:
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "network-approve")
+
+
+async def _confirm_network(screen: Screen, message: str) -> bool:
+    result: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+
+    def completed(approved: bool | None) -> None:
+        if not result.done():
+            result.set_result(approved is True)
+
+    await screen.app.push_screen(NetworkConfirmation(message), callback=completed)
+    return await result
+
+
+async def _with_network_approval(
+    screen: Screen, workflow: CatalogWorkflow, action: Callable[[], Awaitable[T]]
+) -> T:
+    for _ in range(11):
+        try:
+            return await action()
+        except NetworkApprovalRequired as exc:
+            warning = (
+                "\nWarning: credentials will be sent over unencrypted HTTP."
+                if exc.operation == "http-auth" else ""
+            )
+            approved = await _confirm_network(
+                screen,
+                f"Allow {exc.operation} for catalog {exc.source} to {exc.target}?\n"
+                f"This permission is saved until revoked.{warning}\nPress y or n.",
+            )
+            if not approved:
+                raise NetworkPolicyError("Network access denied") from exc
+            workflow.library.trust_origin(exc.source, exc.target, exc.operation)
+    raise NetworkPolicyError("Too many approval requests")
 
 
 class CatalogForm(Container):
@@ -94,7 +169,7 @@ class SetupScreen(Screen[None]):
 
 
 class CatalogsScreen(Screen[None]):
-    KEY_HINT = "Keys: enter open | j/k select | a add catalog | l library"
+    KEY_HINT = "Keys: enter open | j/k select | a add | u revoke trust | l library"
     BINDINGS = [
         Binding("enter", "open_selected", "Open", priority=True),
         Binding("a", "toggle_add_catalog", "Add Catalog", priority=True),
@@ -102,6 +177,7 @@ class CatalogsScreen(Screen[None]):
         Binding("down", "cursor_down", "Down", priority=True),
         Binding("k", "cursor_up", "Up", priority=True),
         Binding("up", "cursor_up", "Up", priority=True),
+        Binding("u", "revoke_trust", "Revoke trust"),
     ]
 
     def __init__(
@@ -156,9 +232,11 @@ class CatalogsScreen(Screen[None]):
         self.selected_index = index
         catalog = self.config.catalogs[index]
         try:
-            feed = await self.workflow.fetch_catalog(
-                catalog,
-                on_status=lambda message: self.begin_outgoing_call(message),
+            feed = await _with_network_approval(
+                self, self.workflow, lambda: self.workflow.fetch_catalog(
+                    catalog,
+                    on_status=lambda message: self.begin_outgoing_call(message),
+                )
             )
         except Exception as exc:
             self.finish_outgoing_call(f"Catalog failed: {_error_message(exc)}")
@@ -168,6 +246,18 @@ class CatalogsScreen(Screen[None]):
 
     async def action_open_selected(self) -> None:
         await self.open_catalog(self.selected_index)
+
+    async def action_revoke_trust(self) -> None:
+        if self.workflow is None or not self.config.catalogs:
+            self.finish_outgoing_call("No catalog selected")
+            return
+        try:
+            source = origin(self.config.catalogs[self.selected_index].url)
+            if await _confirm_network(self, f"Revoke all saved external permissions for {source}?"):
+                count = self.workflow.library.revoke_origins(source)
+                self.finish_outgoing_call(f"Revoked {count} permissions")
+        except Exception as exc:
+            self.finish_outgoing_call(f"Could not revoke trust: {_error_message(exc)}")
 
     def action_cursor_down(self) -> None:
         self._move_selection(1)
@@ -276,10 +366,11 @@ class CatalogsScreen(Screen[None]):
 
 
 class FeedScreen(Screen[None]):
-    KEY_HINT = "Keys: enter open | d download | j/k select | b back | c catalogs | l library"
+    KEY_HINT = "Keys: enter open | d download | v cover | j/k select | b back | c catalogs | l library"
     BINDINGS = [
         ("enter", "open_selected", "Open"),
         ("d", "download_selected", "Download"),
+        ("v", "approve_cover", "Load external cover"),
         ("b", "go_back", "Back"),
         ("j", "cursor_down", "Down"),
         ("down", "cursor_down", "Down"),
@@ -348,10 +439,12 @@ class FeedScreen(Screen[None]):
                 self.finish_outgoing_call("Catalog workflow is not available")
                 return
             try:
-                feed = await self.workflow.fetch_catalog(
-                    self.catalog,
-                    url=entry.navigation_url,
-                    on_status=lambda message: self._begin_outgoing_call(message),
+                feed = await _with_network_approval(
+                    self, self.workflow, lambda: self.workflow.fetch_catalog(
+                        self.catalog,
+                        url=entry.navigation_url,
+                        on_status=lambda message: self._begin_outgoing_call(message),
+                    )
                 )
             except Exception as exc:
                 self.finish_outgoing_call(f"Catalog navigation failed: {_error_message(exc)}")
@@ -385,12 +478,14 @@ class FeedScreen(Screen[None]):
         status_screen = DownloadStatusScreen(status="Starting download...")
         await self.app.push_screen(status_screen)
         try:
-            await self.workflow.download_acquisition(
-                self.catalog,
-                entry,
-                link=link,
-                on_status=status_screen.set_status,
-                on_progress=lambda progress: status_screen.update_progress(progress),
+            await _with_network_approval(
+                self, self.workflow, lambda: self.workflow.download_acquisition(
+                    self.catalog,
+                    entry,
+                    link=link,
+                    on_status=status_screen.set_status,
+                    on_progress=lambda progress: status_screen.update_progress(progress),
+                )
             )
         except Exception as exc:
             status_screen.set_status(f"Download failed: {_error_message(exc)}")
@@ -483,7 +578,10 @@ class FeedScreen(Screen[None]):
             exclusive=True,
         )
 
-    async def _cache_selected_cover(self, index: int) -> None:
+    async def action_approve_cover(self) -> None:
+        await self._cache_selected_cover(self.selected_index, interactive=True)
+
+    async def _cache_selected_cover(self, index: int, interactive: bool = False) -> None:
         if self.workflow is None or self.catalog is None:
             return
         if index < 0 or index >= len(self.feed.entries):
@@ -496,8 +594,16 @@ class FeedScreen(Screen[None]):
             return
 
         try:
-            cover_path = await self.workflow.cache_catalog_entry_cover(self.catalog, entry)
+            if interactive:
+                cover_path = await _with_network_approval(
+                    self, self.workflow,
+                    lambda: self.workflow.cache_catalog_entry_cover(self.catalog, entry),
+                )
+            else:
+                cover_path = await self.workflow.cache_catalog_entry_cover(self.catalog, entry)
         except Exception:
+            if interactive:
+                self.finish_outgoing_call("Cover not loaded")
             return
         if cover_path is None or not self.is_mounted:
             return
@@ -598,12 +704,14 @@ class EntryScreen(Screen[None]):
         await self.app.push_screen(status_screen)
         self.selected_index = index
         try:
-            await self.workflow.download_acquisition(
-                self.catalog,
-                self.entry,
-                link=self.entry.acquisition_links[index],
-                on_status=status_screen.set_status,
-                on_progress=lambda progress: status_screen.update_progress(progress),
+            await _with_network_approval(
+                self, self.workflow, lambda: self.workflow.download_acquisition(
+                    self.catalog,
+                    self.entry,
+                    link=self.entry.acquisition_links[index],
+                    on_status=status_screen.set_status,
+                    on_progress=lambda progress: status_screen.update_progress(progress),
+                )
             )
         except Exception as exc:
             status_screen.set_status(f"Download failed: {_error_message(exc)}")

@@ -103,6 +103,12 @@ useful fallbacks but are not pixel-perfect. The default `auto` lets
 
 Development and test dependencies are available through the `dev` extra.
 
+For resource protection, OPDS feeds are limited to 10 MiB, cached covers to
+5 MiB, displayed covers to 40 million pixels, and downloads to 2 GiB. EPUB previews and embedded covers reject
+archives with more than 10,000 entries, an entry over 128 MiB, or more than
+512 MiB of expanded data. Download completion requires a filesystem supporting
+hard links so an existing file cannot be overwritten by a concurrent download.
+
 ## Installation
 
 The recommended install path is `pipx`, which keeps Shelfline isolated from
@@ -249,6 +255,11 @@ Passwords can be resolved from the OS keyring when the catalog config uses a
 for editable config files, headless environments, and portable setups where
 keyring access is unavailable.
 
+JSON passwords and URL query parameters remain plaintext on disk. Config updates
+use a temporary file and atomic replacement; on POSIX the file is restricted to
+the current user (mode `0600`). Windows access depends on directory ACLs.
+Protect backups and the config directory accordingly.
+
 Use `password_ref` to point at a keyring service/reference:
 
 ```json
@@ -291,6 +302,8 @@ Common keys:
 - `enter`: open selected item.
 - `b`: go back from screens that support back navigation.
 - `d`: download the selected acquisition from an entry screen.
+- `v`: request permission to load the selected catalog entry's external cover.
+- `u`: revoke saved external-origin permissions for the selected catalog.
 - `m`: mark a library book read/unread, or add/remove a reader bookmark.
 - `x`: delete a library book.
 - `r`: refresh the library.
@@ -308,6 +321,20 @@ unavailable, Shelfline shows a text fallback designed for terminals. Set
 `preferences.covers.renderer` to `tgp` or `sixel` for high-fidelity output on
 compatible terminals, or set `preferences.covers.display` to `off` to disable
 cover display entirely.
+
+### Network trust
+
+The configured catalog origin (scheme, host and port) is trusted. Connections
+to other origins require approval separately for navigation, downloads and
+covers, including redirects. External covers are not loaded automatically until
+approved: select the entry and press `v`. Approvals are saved in the library
+database; select a catalog and press `u` to revoke its saved permissions.
+Shelfline warns before sending Basic Auth credentials over HTTP. Local HTTP
+catalogs and configured proxies remain supported.
+
+Origin approval is not IP filtering: DNS changes or a proxy resolving names can
+change the destination reached at a trusted origin. Only approve origins you
+trust, and use network isolation where stronger protection is needed.
 
 ### Library
 
@@ -389,6 +416,23 @@ Run the full test suite and CLI smoke check before merging or releasing:
 python -m pytest -v
 python -m shelfline --help
 ```
+
+CI also resolves the runtime, `dev`, and `images` dependencies on Python 3.12
+and audits that snapshot weekly and on changes. To repeat on Linux:
+
+```shell
+python -m pip install uv==0.9.13 pip-audit==2.7.3
+audit_file="$(mktemp)"
+uv pip compile pyproject.toml --extra dev --extra images --python-version 3.12 -o "$audit_file"
+pip-audit --disable-pip --no-deps --progress-spinner off -r "$audit_file"
+rm "$audit_file"
+```
+
+Dependency versions are not locked; the audit records the versions resolved at
+the time of each run and reports known advisories, not proof of exploitability.
+Review failures and update affected dependencies promptly. The existing publish
+workflows still use mutable action tags; pinning them requires a separate
+release-process change.
 
 Manual smoke checklist for an interactive terminal and test OPDS catalog:
 

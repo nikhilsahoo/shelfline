@@ -203,6 +203,45 @@ def test_save_config_is_human_editable_json(tmp_path: Path) -> None:
     assert loaded["catalogs"][0]["name"] == "Public"
 
 
+def test_save_config_preserves_existing_file_when_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "config.json"
+    config_path.write_text('{"existing": true}', encoding="utf-8")
+
+    def fail_replace(source: str, destination: Path) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("shelfline.config.os.replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        save_config(config_path, AppConfig(library_path=tmp_path))
+    assert config_path.read_text(encoding="utf-8") == '{"existing": true}'
+    assert list(tmp_path.glob(".shelfline-config-*")) == []
+
+
+def test_save_config_preserves_symbolic_link(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    link = tmp_path / "config.json"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are unavailable")
+    save_config(link, AppConfig(library_path=tmp_path))
+    assert link.is_symlink()
+    assert json.loads(target.read_text(encoding="utf-8"))["library_path"] == str(tmp_path)
+
+
+def test_redacted_config_removes_catalog_query_secrets(tmp_path: Path) -> None:
+    config = AppConfig(
+        tmp_path, [CatalogConfig("Private", "https://example.test/opds?token=secret#fragment")]
+    )
+    redacted = redact_config(config)
+    assert "secret" not in redacted
+    assert "fragment" not in redacted
+    assert "https://example.test/opds" in redacted
+
+
 def test_default_preferences_are_loaded_when_missing(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     books = tmp_path / "books"

@@ -116,6 +116,35 @@ class LibraryRepository:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trusted_origins (
+                    source TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    PRIMARY KEY (source, target, operation)
+                )
+                """
+            )
+
+    def is_origin_trusted(self, source: str, target: str, operation: str) -> bool:
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM trusted_origins WHERE source = ? AND target = ? AND operation = ?",
+                (source, target, operation),
+            ).fetchone() is not None
+
+    def trust_origin(self, source: str, target: str, operation: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO trusted_origins (source, target, operation) VALUES (?, ?, ?)",
+                (source, target, operation),
+            )
+
+    def revoke_origins(self, source: str) -> int:
+        with self._connect() as connection:
+            cursor = connection.execute("DELETE FROM trusted_origins WHERE source = ?", (source,))
+            return cursor.rowcount
 
     def add_book(self, book: BookRecord) -> None:
         with self._connect() as connection:

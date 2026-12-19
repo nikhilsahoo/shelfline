@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -293,7 +294,11 @@ def _preferences_to_json(preferences: AppPreferences) -> dict[str, Any]:
 
 
 def _catalog_to_json(catalog: CatalogConfig, redact: bool = False) -> dict[str, Any]:
-    item: dict[str, Any] = {"name": catalog.name, "url": _strip_url_credentials(catalog.url)}
+    url = _strip_url_credentials(catalog.url)
+    if redact:
+        parts = urlsplit(url)
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    item: dict[str, Any] = {"name": catalog.name, "url": url}
     if catalog.auth is not None:
         auth: dict[str, str] = {"username": catalog.auth["username"]}
         if "password" in catalog.auth:
@@ -305,18 +310,22 @@ def _catalog_to_json(catalog: CatalogConfig, redact: bool = False) -> dict[str, 
 
 
 def _write_config_text(path: Path, text: str) -> None:
-    flags = os.O_WRONLY | os.O_CREAT
-    fd = os.open(path, flags, _CONFIG_FILE_MODE)
+    if path.is_symlink():
+        path = path.resolve(strict=True)
+    fd, temporary = tempfile.mkstemp(prefix=".shelfline-config-", dir=path.parent)
     try:
         _restrict_config_descriptor_permissions(fd)
-        os.ftruncate(fd, 0)
-        os.lseek(fd, 0, os.SEEK_SET)
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             fd = -1
             file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
     finally:
         if fd != -1:
             os.close(fd)
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     _restrict_config_permissions(path)
 
 
